@@ -2,6 +2,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const crypto = require("node:crypto");
 const QRCode = require("qrcode");
+const { InputFile } = require("grammy");
 const baileys = require("@whiskeysockets/baileys");
 const makeWASocket = baileys.default || baileys;
 const { useMultiFileAuthState, DisconnectReason, Browsers } = baileys;
@@ -63,7 +64,7 @@ class WhatsAppManager {
       if (update.qr) {
         try {
           const image = await QRCode.toBuffer(update.qr, { type: "png", width: 520, margin: 2 });
-          await this.api.sendPhoto(account.chatId, image, {
+          await this.api.sendPhoto(account.chatId, new InputFile(image, "whatsapp-" + id + ".png"), {
             caption: "📲 QR для " + account.label + "\n\nОткрой WhatsApp на своём телефоне → Связанные устройства → Привязать устройство и отсканируй этот QR. Используй самый свежий QR; он быстро истекает. Никому его не пересылай."
           });
           await this.store.updateAccount(id, { status: "ожидает сканирования" });
