@@ -111,12 +111,19 @@ function createBot(bot, config, store, whatsapp) {
       let message;
       if (!result.found) {
         message = "❌ QR не найден. Попробуй отправить более чёткое фото целиком.";
+      } else if (result.whatsappLinkQr) {
+        message = "✅ Похоже, это QR привязки WhatsApp.\\n" +
+          "Формат ссылки: подтверждён\\n" +
+          "Структура: " + result.segmentCount + " частей; ключи имеют ожидаемую длину\\n" +
+          "Длина QR: " + result.payloadLength + " символов\\n\\n" +
+          "Сам QR не сохранён и не показан. Это подтверждает только формат, не успешную авторизацию.";
       } else {
-        message = "✅ QR успешно распознан.\n" +
-          "Форма данных: " + result.shape + "\n" +
-          "Длина содержимого: " + result.payloadLength + " символов\n" +
-          "Частей: " + result.segmentCount + "\n\n" +
-          "Содержимое QR не сохранено и не показано. Это пока диагностика, а не авторизация WhatsApp.";
+        message = "✅ QR успешно распознан, но формат привязки WhatsApp не подтверждён.\\n" +
+          "Форма данных: " + result.shape + "\\n" +
+          "Длина содержимого: " + result.payloadLength + " символов\\n" +
+          "Частей: " + result.segmentCount + "\\n" +
+          "Причина: " + result.whatsappReason + "\\n\\n" +
+          "Содержимое QR не сохранено и не показано.";
       }
       await ctx.api.editMessageText(ctx.chat.id, status.message_id, message);
     } catch (error) {
