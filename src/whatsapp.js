@@ -1,0 +1,122 @@
+const fs = require("node:fs/promises");
+const path = require("node:path");
+const crypto = require("node:crypto");
+const QRCode = require("qrcode");
+const baileys = require("@whiskeysockets/baileys");
+const makeWASocket = baileys.default || baileys;
+const { useMultiFileAuthState, DisconnectReason, Browsers } = baileys;
+
+class WhatsAppManager {
+  constructor(api, store, dataDir) {
+    this.api = api;
+    this.store = store;
+    this.sessionsDir = path.join(dataDir, "whatsapp");
+    this.sessions = new Map();
+    this.reconnectTimers = new Map();
+  }
+
+  async init() {
+    await fs.mkdir(this.sessionsDir, { recursive: true, mode: 0o700 });
+    for (const account of this.store.listAccounts()) {
+      if (account.status !== "logged_out") {
+        this.connect(account.id).catch(error => {
+          console.error("WhatsApp reconnect failed:", account.id, error.message);
+        });
+      }
+    }
+  }
+
+  async addAccount(chatId) {
+    const id = crypto.randomBytes(4).toString("hex");
+    const number = this.store.listAccounts().length + 1;
+    await this.store.addAccount({
+      id,
+      label: "Аккаунт " + number,
+      phone: null,
+      chatId,
+      status: "ожидает QR",
+      createdAt: new Date().toISOString()
+    });
+    await this.connect(id);
+    return id;
+  }
+
+  async connect(id) {
+    if (!/^[a-f0-9]{8}$/.test(id)) throw new Error("Invalid account ID");
+    if (this.sessions.has(id)) return;
+    const account = this.store.listAccounts().find(item => item.id === id);
+    if (!account) throw new Error("Account not found");
+
+    const folder = path.join(this.sessionsDir, id);
+    await fs.mkdir(folder, { recursive: true, mode: 0o700 });
+    const { state, saveCreds } = await useMultiFileAuthState(folder);
+    const socket = makeWASocket({
+      auth: state,
+      browser: Browsers.ubuntu("HANTEREYES"),
+      printQRInTerminal: false,
+      syncFullHistory: false,
+      markOnlineOnConnect: false
+    });
+    this.sessions.set(id, socket);
+    socket.ev.on("creds.update", saveCreds);
+    socket.ev.on("connection.update", async update => {
+      if (update.qr) {
+        try {
+          const image = await QRCode.toBuffer(update.qr, { type: "png", width: 520, margin: 2 });
+          await this.api.sendPhoto(account.chatId, image, {
+            caption: "📲 QR для " + account.label + "\n\nОткрой WhatsApp на своём телефоне → Связанные устройства → Привязать устройство и отсканируй этот QR. Используй самый свежий QR; он быстро истекает. Никому его не пересылай."
+          });
+          await this.store.updateAccount(id, { status: "ожидает сканирования" });
+        } catch (error) {
+          console.error("QR delivery failed:", error.message);
+        }
+      }
+
+      if (update.connection === "open") {
+        const rawId = socket.user && socket.user.id ? socket.user.id : "";
+        const phone = rawId.split(":")[0].split("@")[0] || null;
+        await this.store.updateAccount(id, { status: "подключён", phone });
+        await this.api.sendMessage(account.chatId, "✅ " + account.label + " успешно подключён" + (phone ? ": " + phone : "") + ".");
+      }
+
+      if (update.connection === "close") {
+        this.sessions.delete(id);
+        const statusCode = update.lastDisconnect?.error?.output?.statusCode;
+        const loggedOut = statusCode === DisconnectReason.loggedOut;
+        await this.store.updateAccount(id, { status: loggedOut ? "вышел из аккаунта" : "соединение прервано" });
+        if (!loggedOut && this.store.listAccounts().some(item => item.id === id)) {
+          const oldTimer = this.reconnectTimers.get(id);
+          if (oldTimer) clearTimeout(oldTimer);
+          const timer = setTimeout(() => {
+            this.reconnectTimers.delete(id);
+            this.connect(id).catch(error => console.error("WhatsApp reconnect failed:", error.message));
+          }, 5000);
+          this.reconnectTimers.set(id, timer);
+        }
+      }
+    });
+  }
+
+  async removeAccount(id) {
+    if (!/^[a-f0-9]{8}$/.test(id)) throw new Error("Invalid account ID");
+    const socket = this.sessions.get(id);
+    let remoteLogout = false;
+    if (socket) {
+      try {
+        await socket.logout();
+        remoteLogout = true;
+      } catch (error) {
+        console.error("WhatsApp logout failed:", error.message);
+      }
+      this.sessions.delete(id);
+    }
+    const timer = this.reconnectTimers.get(id);
+    if (timer) clearTimeout(timer);
+    this.reconnectTimers.delete(id);
+    await fs.rm(path.join(this.sessionsDir, id), { recursive: true, force: true });
+    await this.store.removeAccount(id);
+    return remoteLogout;
+  }
+}
+
+module.exports = { WhatsAppManager };
