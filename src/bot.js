@@ -1,49 +1,121 @@
-const { InlineKeyboard } = require("grammy");
+const { InlineKeyboard, InputFile } = require("grammy");
 const { decodeQr } = require("./qr");
 
-function createBot(bot, config, store) {
+function createBot(bot, config, store, whatsapp) {
   const isAdmin = ctx => Boolean(ctx.from && config.adminIds.has(ctx.from.id));
   bot.use(async (ctx, next) => {
-    if (!isAdmin(ctx)) { if (ctx.chat) await ctx.reply("Доступ закрыт. Бот доступен только владельцу."); return; }
+    if (!isAdmin(ctx)) {
+      if (ctx.chat) await ctx.reply("Доступ закрыт. Бот доступен только владельцу.");
+      return;
+    }
     await next();
   });
-  const menu = () => new InlineKeyboard().text("📷 Проверить QR", "help_qr").text("📱 Аккаунты", "accounts").row().text("📋 Последние события", "events");
-  bot.command("start", ctx => ctx.reply("HANTEREYES запущен. Отправь фото QR WhatsApp — проверка начнётся автоматически. Проверка QR сама по себе не привязывает устройство.", { reply_markup: menu() }));
-  bot.command("help", ctx => ctx.reply("Отправь QR как фото или изображение-документ. Бот проверит его формат. Содержимое QR не сохраняется. Реальная привязка требует подтверждения владельца в поддерживаемом WhatsApp flow."));
-  bot.callbackQuery("help_qr", async ctx => { await ctx.answerCallbackQuery(); await ctx.reply("Просто отправь фото QR-кода сюда."); });
+
+  const menu = () => new InlineKeyboard()
+    .text("➕ Привязать WhatsApp", "add_account")
+    .text("📱 Аккаунты", "accounts")
+    .row()
+    .text("📷 Проверить QR-фото", "help_qr")
+    .text("📋 События", "events");
+
+  bot.command("start", ctx => ctx.reply(
+    "HANTEREYES готов. Здесь можно привязать свои WhatsApp-аккаунты через QR и управлять сохранёнными сессиями.",
+    { reply_markup: menu() }
+  ));
+  bot.command("help", ctx => ctx.reply(
+    "Привязка: нажми «Привязать WhatsApp», затем отсканируй QR в WhatsApp → Связанные устройства → Привязать устройство. QR быстро истекает. Подключай только свои аккаунты."
+  ));
+
+  bot.callbackQuery("add_account", async ctx => {
+    await ctx.answerCallbackQuery();
+    await ctx.reply("⏳ Создаю отдельную сессию WhatsApp и готовлю QR…");
+    try {
+      const id = await whatsapp.addAccount(ctx.chat.id);
+      await store.addEvent({ type: "whatsapp_link", result: "qr_created", accountId: id });
+    } catch (error) {
+      console.error("WhatsApp link start failed:", error.message);
+      await ctx.reply("Не удалось создать QR. Проверь логи хостинга и попробуй ещё раз.");
+    }
+  });
+
   bot.callbackQuery("accounts", async ctx => {
     await ctx.answerCallbackQuery();
     const accounts = store.listAccounts();
-    await ctx.reply(accounts.length ? accounts.map((a,i) => (i+1)+". "+a.label+" — "+a.status).join("\n") : "Подключённых аккаунтов пока нет. Не показываю фиктивные подключения: интеграция привязки ещё не настроена.");
+    if (!accounts.length) {
+      await ctx.reply("Пока нет привязанных аккаунтов. Нажми «Привязать WhatsApp».", { reply_markup: menu() });
+      return;
+    }
+    const keyboard = new InlineKeyboard();
+    const lines = accounts.map((account, index) => {
+      keyboard.text("🗑 Удалить " + account.label, "remove:" + account.id).row();
+      return (index + 1) + ". " + account.label + " — " + account.status + (account.phone ? " (" + account.phone + ")" : "");
+    });
+    await ctx.reply(lines.join("\n") + "\n\nУдаление попросит подтверждение.", { reply_markup: keyboard });
   });
+
+  bot.callbackQuery(/^remove:([a-f0-9]{8})$/, async ctx => {
+    await ctx.answerCallbackQuery();
+    const id = ctx.match[1];
+    const account = store.listAccounts().find(item => item.id === id);
+    if (!account) return ctx.reply("Аккаунт уже отсутствует.");
+    const keyboard = new InlineKeyboard()
+      .text("Да, удалить", "confirm_remove:" + id)
+      .text("Отмена", "accounts");
+    await ctx.reply("Удалить " + account.label + "? Бот попробует выполнить выход из WhatsApp и удалить локальную сессию.", { reply_markup: keyboard });
+  });
+
+  bot.callbackQuery(/^confirm_remove:([a-f0-9]{8})$/, async ctx => {
+    await ctx.answerCallbackQuery();
+    const id = ctx.match[1];
+    try {
+      const remoteLogout = await whatsapp.removeAccount(id);
+      await store.addEvent({ type: "whatsapp_unlink", result: remoteLogout ? "logout_requested" : "local_session_removed", accountId: id });
+      await ctx.reply(remoteLogout
+        ? "🗑 Сессия удалена. Команда выхода отправлена в WhatsApp."
+        : "🗑 Локальная сессия удалена. Если WhatsApp был недоступен, дополнительно проверь и отключи устройство в WhatsApp → Связанные устройства.");
+    } catch (error) {
+      console.error("WhatsApp account removal failed:", error.message);
+      await ctx.reply("Не удалось полностью удалить сессию. Проверь логи хостинга.");
+    }
+  });
+
   bot.callbackQuery("events", async ctx => {
     await ctx.answerCallbackQuery();
-    const events = store.state.events.slice(0,10);
-    await ctx.reply(events.length ? events.map(e => e.at+" — "+e.type+": "+e.result).join("\n") : "Событий пока нет.");
+    const events = store.state.events.slice(0, 10);
+    await ctx.reply(events.length
+      ? events.map(event => event.at + " — " + event.type + ": " + event.result).join("\n")
+      : "Событий пока нет.");
   });
+
+  bot.callbackQuery("help_qr", async ctx => {
+    await ctx.answerCallbackQuery();
+    await ctx.reply("Эта функция проверяет присланное изображение, но не привязывает его. Для настоящей привязки нажми «Привязать WhatsApp» и сканируй QR, который бот пришлёт.");
+  });
+
   async function handleImage(ctx, fileId) {
-    const status = await ctx.reply("🔎 Проверяю QR-код…");
+    const status = await ctx.reply("🔎 Проверяю QR-код на изображении…");
     try {
       const file = await ctx.api.getFile(fileId);
       if (!file.file_path) throw new Error("Missing Telegram file path");
-      const response = await fetch("https://api.telegram.org/file/bot"+config.token+"/"+file.file_path);
+      const response = await fetch("https://api.telegram.org/file/bot" + config.token + "/" + file.file_path);
       if (!response.ok) throw new Error("Telegram file download failed");
       const bytes = Buffer.from(await response.arrayBuffer());
       if (bytes.length > 8 * 1024 * 1024) throw new Error("Image exceeds 8 MB");
       const result = await decodeQr(bytes);
-      await store.addEvent({ type:"qr_check", result: !result.found ? "not_found" : result.validForWhatsApp ? "whatsapp_like" : "other_qr" });
+      await store.addEvent({ type: "qr_check", result: !result.found ? "not_found" : result.validForWhatsApp ? "whatsapp_like" : "other_qr" });
       const message = !result.found
         ? "❌ QR не найден. Отправь более чёткое фото."
         : result.validForWhatsApp
-          ? "✅ QR распознан: формат похож на WhatsApp Link Device.\n\n⚠️ Это только проверка изображения — устройство не привязано. QR является временным секретом входа, не пересылай его посторонним."
-          : "⚠️ QR распознан, но формат не похож на QR привязки WhatsApp. Ничего не подключено.";
+          ? "✅ QR похож на формат WhatsApp. Но фотография не привязывает устройство — используй QR, созданный кнопкой «Привязать WhatsApp»."
+          : "⚠️ QR распознан, но формат не похож на привязку WhatsApp.";
       await ctx.api.editMessageText(ctx.chat.id, status.message_id, message);
     } catch (error) {
-      console.error("QR processing failed:", error.message);
-      await store.addEvent({ type:"qr_check", result:"error" });
+      console.error("QR image check failed:", error.message);
+      await store.addEvent({ type: "qr_check", result: "error" });
       await ctx.api.editMessageText(ctx.chat.id, status.message_id, "Не удалось обработать изображение. Проверь формат и попробуй снова.");
     }
   }
+
   bot.on("message:photo", ctx => handleImage(ctx, ctx.message.photo.at(-1).file_id));
   bot.on("message:document", ctx => {
     const doc = ctx.message.document;
@@ -51,4 +123,5 @@ function createBot(bot, config, store) {
   });
   return bot;
 }
+
 module.exports = { createBot };
