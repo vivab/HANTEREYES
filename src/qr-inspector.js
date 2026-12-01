@@ -1,6 +1,49 @@
 const sharp = require("sharp");
 const jsQR = require("jsqr");
 
+function isBase64Key(value) {
+  if (typeof value !== "string" || !/^[A-Za-z0-9+/_-]+={0,2}$/.test(value)) return false;
+  try {
+    const normalized = value.replace(/-/g, "+").replace(/_/g, "/");
+    return Buffer.from(normalized, "base64").length === 32;
+  } catch {
+    return false;
+  }
+}
+
+function inspectWhatsAppLinkPayload(value) {
+  try {
+    const url = new URL(value);
+    const allowed =
+      (url.protocol === "https:" && url.hostname === "wa.me" && url.pathname === "/settings/linked_devices") ||
+      (url.protocol === "whatsapp:" && url.hostname === "settings" && url.pathname === "/linked_devices");
+
+    if (!allowed || !url.hash || url.hash.length < 2) {
+      return { valid: false, reason: "not_link_device_url" };
+    }
+
+    const parts = decodeURIComponent(url.hash.slice(1)).split(",");
+    if (parts.length !== 4 && parts.length !== 5) {
+      return { valid: false, reason: "unexpected_part_count" };
+    }
+
+    const [ref, noiseKey, identityKey, advSecret, platform] = parts;
+    if (!ref || ref.length < 8 || /\\s/.test(ref)) {
+      return { valid: false, reason: "invalid_reference" };
+    }
+    if (!isBase64Key(noiseKey) || !isBase64Key(identityKey) || !isBase64Key(advSecret)) {
+      return { valid: false, reason: "invalid_key_lengths" };
+    }
+    if (parts.length === 5 && (!platform || platform.length !== 1 || !/^[a-z0-9]$/i.test(platform))) {
+      return { valid: false, reason: "invalid_platform" };
+    }
+
+    return { valid: true, partCount: parts.length };
+  } catch {
+    return { valid: false, reason: "invalid_url" };
+  }
+}
+
 // Decodes an image for diagnostics only. The QR payload is never returned,
 // logged, persisted, or included in errors.
 async function inspectQr(imageBuffer) {
@@ -30,15 +73,18 @@ async function inspectQr(imageBuffer) {
   }
 
   const value = decoded.data;
+  const whatsapp = inspectWhatsAppLinkPayload(value);
   const segments = value.split(",");
-  const isUrl = /^https?:\/\//i.test(value);
-  const isJson = /^[\[{]/.test(value.trim());
+  const isUrl = /^https?:\\/\\//i.test(value);
+  const isJson = /^[\\[{]/.test(value.trim());
 
   return {
     found: true,
     payloadLength: value.length,
-    shape: isUrl ? "url" : isJson ? "json-like" : segments.length > 1 ? "delimited" : "opaque",
-    segmentCount: segments.length > 1 ? segments.length : 1,
+    shape: whatsapp.valid ? "whatsapp-link" : isUrl ? "url" : isJson ? "json-like" : segments.length > 1 ? "delimited" : "opaque",
+    segmentCount: whatsapp.valid ? whatsapp.partCount : segments.length > 1 ? segments.length : 1,
+    whatsappLinkQr: whatsapp.valid,
+    whatsappReason: whatsapp.valid ? "valid_structure" : whatsapp.reason,
     image: { width: info.width, height: info.height }
   };
 }
