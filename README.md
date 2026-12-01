@@ -1,32 +1,45 @@
 # HANTEREYES
 
-Telegram bot for an owner-controlled WhatsApp QR validation workflow.
+Owner-controlled Telegram bot for linking and managing WhatsApp Web companion sessions.
 
-## Implemented
-- Owner-only Telegram access using numeric Telegram user IDs.
-- Automatically handles incoming QR photos and image documents.
-- Decodes QR images locally and checks common WhatsApp linking payload shapes.
-- Does not return, log, or persist QR contents, pairing codes, or authentication material.
-- Stores a small local event history.
-- Account menu reports honestly that no accounts are linked until a real integration exists.
+## Features
+- Owner-only Telegram access through numeric Telegram user IDs.
+- Creates a separate WhatsApp Web session and sends its live QR code to the admin chat.
+- The account owner scans the QR in WhatsApp: **Settings → Linked devices → Link a device**.
+- Supports multiple separate WhatsApp accounts/sessions.
+- Persists session credentials in the configured data directory and reconnects sessions after restart.
+- Lists connection status and lets the owner request logout and remove a session after confirmation.
+- Can still inspect a QR image sent to Telegram, but inspecting an image does not authenticate a device.
+- Does not automate outbound messages or bulk messaging.
 
-## Linking limitation
-A WhatsApp linking QR is a short-lived authentication credential. Decoding an image does not link a device. A real link must use a supported WhatsApp device-linking flow and be confirmed by the account owner. This project does not silently consume arbitrary QR screenshots, hijack sessions, bypass confirmation, or bulk-link devices. Remote unlinking also needs a supported integration; deleting a local record alone cannot unlink a WhatsApp device.
+## Important
+This integration uses the community-maintained Baileys library to connect through the WhatsApp Web multi-device protocol. It is **not an official WhatsApp Business API** and is not affiliated with WhatsApp. Compatibility can change, and WhatsApp may disconnect sessions or restrict use. Use only accounts you own or are explicitly authorized to manage, and follow WhatsApp's terms.
+
+A QR is a temporary authentication credential. Never forward it to anyone. Scan only the QR sent to your private admin chat. Session credential files are highly sensitive: keep `DATA_DIR` on persistent private storage, do not publish it, and never commit it to GitHub. Removing a local session attempts to send a logout request; if the phone was offline, verify the device is also removed in WhatsApp → Linked devices.
 
 ## Requirements
 - Node.js 20+
 - Telegram bot token from @BotFather
-- Telegram numeric user ID(s) for ADMIN_IDS
+- Numeric Telegram user ID(s) for `ADMIN_IDS`
 
-## Run
-1. Run npm install.
-2. Copy .env.example to .env.
-3. Set BOT_TOKEN and ADMIN_IDS.
-4. Run npm start.
+## BotHost setup
+- Runtime: Node.js 20+
+- Start command: `npm start`
+- Environment variables:
+  - `BOT_TOKEN`: Telegram bot token
+  - `ADMIN_IDS`: numeric Telegram user ID, or comma-separated numeric IDs
+  - `DATA_DIR`: optional persistent directory; defaults to `./data`
 
-On BotHost, set Node.js 20+, start command npm start, and configure environment variables in the hosting panel. Use persistent storage for DATA_DIR. Never commit .env, WhatsApp credentials, session files, or QR payloads.
+After deploying, run `npm install` (the host normally does this automatically), then restart. Use a persistent disk for `DATA_DIR`; otherwise WhatsApp sessions may be lost on redeploy/restart.
 
 ## Commands
-- /start — menu
-- /help — usage
-- Send a QR image — automatic validation
+- `/start` — open the menu
+- `/help` — linking instructions
+- **Привязать WhatsApp** — create a new session and receive its QR
+- **Аккаунты** — view sessions and remove one with confirmation
+- **Проверить QR-фото** — inspect an image without linking it
+
+## Local checks
+- `npm install`
+- `npm run check`
+- `npm start`
