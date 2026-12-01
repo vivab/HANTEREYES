@@ -28,7 +28,7 @@ function inspectWhatsAppLinkPayload(value) {
     }
 
     const [ref, noiseKey, identityKey, advSecret, platform] = parts;
-    if (!ref || ref.length < 8 || /\\s/.test(ref)) {
+    if (!ref || ref.length < 8 || /\s/.test(ref)) {
       return { valid: false, reason: "invalid_reference" };
     }
     if (!isBase64Key(noiseKey) || !isBase64Key(identityKey) || !isBase64Key(advSecret)) {
@@ -75,8 +75,8 @@ async function inspectQr(imageBuffer) {
   const value = decoded.data;
   const whatsapp = inspectWhatsAppLinkPayload(value);
   const segments = value.split(",");
-  const isUrl = /^https?:\\/\\//i.test(value);
-  const isJson = /^[\\[{]/.test(value.trim());
+  const isUrl = /^https?:\/\//i.test(value);
+  const isJson = /^[\[{]/.test(value.trim());
 
   return {
     found: true,
