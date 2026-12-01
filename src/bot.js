@@ -1,5 +1,5 @@
 const { InlineKeyboard, InputFile } = require("grammy");
-const { decodeQr } = require("./qr");
+const { inspectQr } = require("./qr-inspector");
 
 function createBot(bot, config, store, whatsapp) {
   const isAdmin = ctx => Boolean(ctx.from && config.adminIds.has(ctx.from.id));
@@ -89,30 +89,40 @@ function createBot(bot, config, store, whatsapp) {
 
   bot.callbackQuery("help_qr", async ctx => {
     await ctx.answerCallbackQuery();
-    await ctx.reply("Эта функция проверяет присланное изображение, но не привязывает его. Для настоящей привязки нажми «Привязать WhatsApp» и сканируй QR, который бот пришлёт.");
+    await ctx.reply("Пришли фото QR WhatsApp Web. Экспериментальный сканер проверит QR и его структуру, но пока не выполняет вход и не сохраняет содержимое кода.");
   });
 
   async function handleImage(ctx, fileId) {
-    const status = await ctx.reply("🔎 Проверяю QR-код на изображении…");
+    const status = await ctx.reply("🔎 Сканирую изображение и анализирую структуру QR…");
     try {
       const file = await ctx.api.getFile(fileId);
       if (!file.file_path) throw new Error("Missing Telegram file path");
       const response = await fetch("https://api.telegram.org/file/bot" + config.token + "/" + file.file_path);
       if (!response.ok) throw new Error("Telegram file download failed");
       const bytes = Buffer.from(await response.arrayBuffer());
-      if (bytes.length > 8 * 1024 * 1024) throw new Error("Image exceeds 8 MB");
-      const result = await decodeQr(bytes);
-      await store.addEvent({ type: "qr_check", result: !result.found ? "not_found" : result.validForWhatsApp ? "whatsapp_like" : "other_qr" });
-      const message = !result.found
-        ? "❌ QR не найден. Отправь более чёткое фото."
-        : result.validForWhatsApp
-          ? "✅ QR похож на формат WhatsApp. Но фотография не привязывает устройство — используй QR, созданный кнопкой «Привязать WhatsApp»."
-          : "⚠️ QR распознан, но формат не похож на привязку WhatsApp.";
+      const result = await inspectQr(bytes);
+      await store.addEvent({
+        type: "qr_inspection",
+        result: !result.found ? "not_found" : "decoded_" + result.shape,
+        payloadLength: result.payloadLength || 0,
+        segmentCount: result.segmentCount || 0
+      });
+
+      let message;
+      if (!result.found) {
+        message = "❌ QR не найден. Попробуй отправить более чёткое фото целиком.";
+      } else {
+        message = "✅ QR успешно распознан.\n" +
+          "Форма данных: " + result.shape + "\n" +
+          "Длина содержимого: " + result.payloadLength + " символов\n" +
+          "Частей: " + result.segmentCount + "\n\n" +
+          "Содержимое QR не сохранено и не показано. Это пока диагностика, а не авторизация WhatsApp.";
+      }
       await ctx.api.editMessageText(ctx.chat.id, status.message_id, message);
     } catch (error) {
-      console.error("QR image check failed:", error.message);
-      await store.addEvent({ type: "qr_check", result: "error" });
-      await ctx.api.editMessageText(ctx.chat.id, status.message_id, "Не удалось обработать изображение. Проверь формат и попробуй снова.");
+      console.error("QR inspection failed:", error.message);
+      await store.addEvent({ type: "qr_inspection", result: "error" });
+      await ctx.api.editMessageText(ctx.chat.id, status.message_id, "Не удалось обработать изображение. Отправь обычное фото QR без обрезки.");
     }
   }
 
