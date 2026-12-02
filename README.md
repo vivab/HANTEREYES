@@ -12,6 +12,11 @@ Owner-controlled Telegram bot for linking and managing WhatsApp Web companion se
 - Can still inspect a QR image sent to Telegram, but inspecting an image does not authenticate a device.
 - Does not automate outbound messages or bulk messaging.
 
+## QR direction and limitation
+
+- The QR inspector can recognize a WhatsApp Web linked-device QR, but it does not approve or authenticate that QR.
+- A WhatsApp Web QR is intended to be scanned by the account's primary phone. A Baileys session created by this bot is a companion device and cannot act as the primary phone to approve another companion link.
+
 ## Important
 This integration uses the community-maintained Baileys library to connect through the WhatsApp Web multi-device protocol. It is **not an official WhatsApp Business API** and is not affiliated with WhatsApp. Compatibility can change, and WhatsApp may disconnect sessions or restrict use. Use only accounts you own or are explicitly authorized to manage, and follow WhatsApp's terms.
 
