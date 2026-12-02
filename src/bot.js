@@ -161,7 +161,8 @@ function createBot(bot, config, store, whatsapp) {
     await ctx.answerCallbackQuery();
     const token = ctx.match[1];
     const item = pendingQr.get(token);
-    if (!item || item.chatId !== ctx.chat.id) {
+    if (!item || item.chatId !== ctx.chat.id || Date.now() - item.createdAt > 120000) {
+      pendingQr.delete(token);
       await ctx.reply("QR уже истёк или был обработан. Отправь актуальный QR ещё раз.");
       return;
     }
@@ -208,6 +209,9 @@ function createBot(bot, config, store, whatsapp) {
       }
 
       const preview = await whatsapp.previewPrimaryQr(result.payload);
+      for (const [key, value] of pendingQr) {
+        if (Date.now() - value.createdAt > 120000) pendingQr.delete(key);
+      }
       const token = crypto.randomBytes(6).toString("hex");
       pendingQr.set(token, { chatId: ctx.chat.id, payload: result.payload, createdAt: Date.now() });
       const history = preview.history || {};
