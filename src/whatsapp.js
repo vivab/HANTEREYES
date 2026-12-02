@@ -5,7 +5,7 @@ const QRCode = require("qrcode");
 const { InputFile } = require("grammy");
 const baileys = require("@whiskeysockets/baileys");
 const makeWASocket = baileys.default || baileys;
-const { useMultiFileAuthState, DisconnectReason, Browsers } = baileys;
+const { useMultiFileAuthState, DisconnectReason, Browsers, fetchLatestBaileysVersion } = baileys;
 
 class WhatsAppManager {
   constructor(api, store, dataDir) {
@@ -68,10 +68,37 @@ class WhatsAppManager {
     const folder = path.join(this.sessionsDir, id);
     await fs.mkdir(folder, { recursive: true, mode: 0o700 });
     const { state, saveCreds } = await useMultiFileAuthState(folder);
+
+    // WhatsApp Web changes its protocol revision independently of the
+    // Baileys npm package. Fetch the current compatible revision, but never
+    // let a slow version lookup block account startup indefinitely.
+    let waVersion;
+    if (typeof fetchLatestBaileysVersion === "function") {
+      let versionTimer;
+      try {
+        const result = await Promise.race([
+          fetchLatestBaileysVersion(),
+          new Promise((_, reject) => {
+            versionTimer = setTimeout(() => reject(new Error("WA version lookup timed out")), 8000);
+          })
+        ]);
+        if (Array.isArray(result?.version) && result.version.length === 3) {
+          waVersion = result.version;
+          console.log("Using WhatsApp Web protocol version:", waVersion.join("."));
+        }
+      } catch (error) {
+        console.warn("Could not fetch current WhatsApp Web version; using Baileys bundled default:", error.message);
+      } finally {
+        if (versionTimer) clearTimeout(versionTimer);
+      }
+    } else {
+      console.warn("Baileys does not export fetchLatestBaileysVersion; using bundled default");
+    }
+
     const socket = makeWASocket({
+      ...(waVersion ? { version: waVersion } : {}),
       auth: state,
       browser: Browsers.ubuntu("HANTEREYES"),
-      printQRInTerminal: false,
       syncFullHistory: false,
       markOnlineOnConnect: false
     });
@@ -96,17 +123,27 @@ class WhatsAppManager {
     }
 
     socket.ev.on("connection.update", async update => {
-      // Pairing-code mode may not emit a QR event. Start from the socket's
-      // connecting event (or QR event, when present), then allow the transport
-      // time to settle before requesting the phone pairing code. The per-socket
-      // guard and account cooldown prevent duplicate requests.
-      if ((update.connection === "connecting" || update.qr) &&
+      // Baileys emits a QR update in pairing-code mode too. Wait for that
+      // event: calling requestPairingCode on the earlier connecting event can
+      // race the WebSocket handshake and fail with "Connection Closed".
+      if (update.connection || update.qr || update.lastDisconnect) {
+        const closeCode = update.lastDisconnect?.error?.output?.statusCode || null;
+        const closeMessage = update.lastDisconnect?.error?.message || null;
+        console.log("WhatsApp connection update:", {
+          accountId: id,
+          connection: update.connection || null,
+          hasQr: Boolean(update.qr),
+          closeCode,
+          closeMessage
+        });
+      }
+
+      if (update.qr &&
           account.phone && !state.creds.registered &&
           !pairingCodeRequested && !pairingCodeInFlight && !pairingAttempted) {
         pairingAttempted = true;
         pairingCodeInFlight = true;
         try {
-          await new Promise(resolve => setTimeout(resolve, 5000));
           const code = await Promise.race([
             socket.requestPairingCode(account.phone),
             new Promise((_, reject) => setTimeout(
