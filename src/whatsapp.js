@@ -96,12 +96,16 @@ class WhatsAppManager {
     }
 
     socket.ev.on("connection.update", async update => {
-      if ((update.connection === "connecting" || update.qr) &&
+      // Pairing-code requests sent on the early "connecting" event can race
+      // the WebSocket handshake and fail with 428 "Connection Closed".
+      // Wait for Baileys' QR event, then allow the transport a short settle period.
+      if (update.qr &&
           account.phone && !state.creds.registered &&
           !pairingCodeRequested && !pairingCodeInFlight && !pairingAttempted) {
         pairingAttempted = true;
         pairingCodeInFlight = true;
         try {
+          await new Promise(resolve => setTimeout(resolve, 5000));
           const code = await Promise.race([
             socket.requestPairingCode(account.phone),
             new Promise((_, reject) => setTimeout(
@@ -120,7 +124,14 @@ class WhatsAppManager {
             { parse_mode: "HTML" }
           );
         } catch (error) {
-          console.error("WhatsApp pairing-code request failed:", error.stack || error.message);
+          const disconnectCode = error?.output?.statusCode || error?.statusCode || "unknown";
+          console.error("WhatsApp pairing-code request failed:", {
+            accountId: id,
+            statusCode: disconnectCode,
+            message: error.message,
+            lastDisconnect: socket.ws?.readyState
+          }, error.stack || "");
+
           await this.store.updateAccount(id, { status: "ошибка получения кода" });
           try {
             await this.api.sendMessage(account.chatId,
