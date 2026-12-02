@@ -98,7 +98,7 @@ class WhatsAppManager {
     const socket = makeWASocket({
       ...(waVersion ? { version: waVersion } : {}),
       auth: state,
-      browser: Browsers.ubuntu("HANTEREYES"),
+      browser: Browsers.ubuntu("Chrome"),
       syncFullHistory: false,
       markOnlineOnConnect: false
     });
