@@ -74,9 +74,10 @@ function createBot(bot, config, store, whatsapp) {
     if (whatsapp.hasPendingRegistration(chatId)) {
       const code = raw.replace(/\D/g, "");
       if (!/^\d{6}$/.test(code)) {
-        await ctx.reply("Отправь SMS-код из 6 цифр.");
+        await ctx.reply("Отправь код WhatsApp из 6 цифр.");
         return;
       }
+      await ctx.deleteMessage().catch(() => {});
       await ctx.reply("⏳ Проверяю код WhatsApp и запускаю главный клиент…");
       try {
         const account = await whatsapp.confirmPrimaryCode(chatId, code);
@@ -100,7 +101,7 @@ function createBot(bot, config, store, whatsapp) {
       try {
         const account = await whatsapp.requestPrimaryCode(chatId, phone);
         await store.addEvent({ type: "whatsapp_primary", result: "sms_code_requested", accountId: account.id });
-        await ctx.reply("📩 Запрос отправлен для +" + account.phone + ". Введи полученный SMS-код из 6 цифр следующим сообщением. Не отправляй его никому, кроме этого личного чата с ботом.");
+        await ctx.reply("📩 Запрос кода отправлен для +" + account.phone + ". Введи полученный код из 6 цифр следующим сообщением. Обычно он приходит по SMS; если WhatsApp выберет альтернативный способ, проверь уведомление в старом аккаунте. Не отправляй код никому.");
       } catch (error) {
         console.error("Primary WhatsApp code request failed:", error.message);
         await ctx.reply("❌ Не удалось запросить SMS-код: " + error.message);
@@ -166,6 +167,7 @@ function createBot(bot, config, store, whatsapp) {
       await ctx.reply("QR уже истёк или был обработан. Отправь актуальный QR ещё раз.");
       return;
     }
+    clearTimeout(item.expiryTimer);
     pendingQr.delete(token);
     await ctx.reply("⏳ Подтверждаю QR и передаю устройству сохранённую историю сообщений…");
     try {
@@ -186,6 +188,8 @@ function createBot(bot, config, store, whatsapp) {
   });
   bot.callbackQuery(/^cancel_qr:([a-f0-9]{12})$/, async ctx => {
     await ctx.answerCallbackQuery("Отменено");
+    const item = pendingQr.get(ctx.match[1]);
+    if (item) clearTimeout(item.expiryTimer);
     pendingQr.delete(ctx.match[1]);
     await ctx.reply("QR не подтверждался.");
   });
@@ -213,7 +217,9 @@ function createBot(bot, config, store, whatsapp) {
         if (Date.now() - value.createdAt > 120000) pendingQr.delete(key);
       }
       const token = crypto.randomBytes(6).toString("hex");
-      pendingQr.set(token, { chatId: ctx.chat.id, payload: result.payload, createdAt: Date.now() });
+      const expiryTimer = setTimeout(() => pendingQr.delete(token), 120000);
+      if (typeof expiryTimer.unref === "function") expiryTimer.unref();
+      pendingQr.set(token, { chatId: ctx.chat.id, payload: result.payload, createdAt: Date.now(), expiryTimer });
       const history = preview.history || {};
       const historyLine = [
         Number.isFinite(history.chats) ? history.chats + " чатов" : null,
@@ -234,6 +240,8 @@ function createBot(bot, config, store, whatsapp) {
       console.error("QR processing failed:", error.code || "", error.message);
       await ctx.api.editMessageText(ctx.chat.id, status.message_id,
         "❌ Не удалось обработать QR: " + (error.code || error.message));
+    } finally {
+      await ctx.deleteMessage().catch(() => {});
     }
   }
 
