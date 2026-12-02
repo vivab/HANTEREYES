@@ -21,7 +21,7 @@ function createBot(bot, config, store, whatsapp) {
     .text("📋 События", "events");
 
   bot.command("start", ctx => ctx.reply(
-    "HANTEREYES готов. Здесь можно привязать свои WhatsApp-аккаунты по номеру телефона и временному коду, а затем управлять сохранёнными сессиями.",
+    "HANTEREYES готов. Подключай свои WhatsApp-аккаунты по QR-коду или по номеру телефона, затем управляй сохранёнными сессиями.",
     { reply_markup: menu() }
   ));
   bot.command("help", ctx => ctx.reply(
@@ -79,7 +79,7 @@ function createBot(bot, config, store, whatsapp) {
     await ctx.answerCallbackQuery();
     const accounts = store.listAccounts();
     if (!accounts.length) {
-      await ctx.reply("Пока нет привязанных аккаунтов. Нажми «Привязать WhatsApp».", { reply_markup: menu() });
+      await ctx.reply("Пока нет привязанных аккаунтов. Выбери «По QR» или «По номеру».", { reply_markup: menu() });
       return;
     }
     const keyboard = new InlineKeyboard();
