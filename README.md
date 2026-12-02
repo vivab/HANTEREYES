@@ -14,7 +14,7 @@ Owner-only Telegram bot for registering a WhatsApp number as a primary mobile cl
 
 ## Important account-transfer warning
 
-Registering an existing WhatsApp number through SMS as a new primary mobile client can log the current WhatsApp app on the phone out of that account. Only continue with a number you own and intend to transfer to HANTEREYES. The code request is not guaranteed: WhatsApp may refuse unofficial clients, datacenter IP addresses, or a number due to anti-abuse checks.
+Registering an existing WhatsApp number through SMS as a new primary mobile client can log the current WhatsApp app on the phone out of that account. Existing chat history and contacts are not automatically migrated to this new primary client; HANTEREYES starts collecting messages after registration. Only continue with a number you own and intend to transfer to HANTEREYES. The code request is not guaranteed: WhatsApp may refuse unofficial clients, datacenter IP addresses, or a number due to anti-abuse checks.
 
 The integration uses the community-maintained whalibmob package and WhatsApp's undocumented mobile protocol. It is not an official WhatsApp API, is not affiliated with WhatsApp, and can stop working when WhatsApp changes its protocol. Test with a spare number first. Do not use your main number until a spare-number registration and QR approval have both been verified.
 
