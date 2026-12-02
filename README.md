@@ -40,7 +40,8 @@ After deploying, run `npm install` (the host normally does this automatically), 
 ## Commands
 - `/start` — open the menu
 - `/help` — linking instructions
-- **По QR** — create a new session and receive its live QR; scan it with the account's primary phone\n- **По номеру** — request a phone-number pairing code
+- **По QR** — create a new session and receive its live QR; scan it with the account's primary phone
+- **По номеру** — request a phone-number pairing code
 - **Аккаунты** — view sessions and remove one with confirmation
 - **Проверить QR-фото** — inspect an image without linking it
 
