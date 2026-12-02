@@ -19,7 +19,9 @@ class WhatsAppManager {
   async init() {
     await fs.mkdir(this.sessionsDir, { recursive: true, mode: 0o700 });
     for (const account of this.store.listAccounts()) {
-      if (account.status !== "logged_out") {
+      // Pending phone-link attempts are not restarted automatically.
+      if (account.status !== "logged_out" &&
+          !(account.phone && account.pairingRequestedAt && account.status !== "подключён")) {
         this.connect(account.id).catch(error => {
           console.error("WhatsApp reconnect failed:", account.id, error.message);
         });
@@ -32,12 +34,23 @@ class WhatsAppManager {
     if (!/^\d{8,15}$/.test(normalizedPhone)) {
       throw new Error("Введите номер с кодом страны, только цифры (8–15 знаков).");
     }
+    const now = Date.now();
+    const previousAttempt = this.store.listAccounts()
+      .filter(item => item.phone === normalizedPhone && item.pairingRequestedAt)
+      .reduce((latest, item) => Math.max(latest, Number(item.pairingRequestedAt) || 0), 0);
+    const cooldownMs = 120000;
+    const remaining = cooldownMs - (now - previousAttempt);
+    if (remaining > 0) {
+      const seconds = Math.ceil(remaining / 1000);
+      throw new Error("Для этого номера действует пауза. Следующий запрос кода можно сделать через " + seconds + " сек. Не запрашивай код чаще одного раза в 2 минуты.");
+    }
     const id = crypto.randomBytes(4).toString("hex");
     const number = this.store.listAccounts().length + 1;
     await this.store.addAccount({
       id,
       label: "Аккаунт " + number,
       phone: normalizedPhone,
+      pairingRequestedAt: now,
       chatId,
       status: "готовится код привязки",
       createdAt: new Date().toISOString()
@@ -66,6 +79,7 @@ class WhatsAppManager {
     socket.ev.on("creds.update", saveCreds);
     let pairingCodeRequested = false;
     let pairingCodeInFlight = false;
+    let pairingAttempted = false;
     let pairingTimeout;
     if (account.phone && !state.creds.registered) {
       pairingTimeout = setTimeout(async () => {
@@ -84,7 +98,8 @@ class WhatsAppManager {
     socket.ev.on("connection.update", async update => {
       if ((update.connection === "connecting" || update.qr) &&
           account.phone && !state.creds.registered &&
-          !pairingCodeRequested && !pairingCodeInFlight) {
+          !pairingCodeRequested && !pairingCodeInFlight && !pairingAttempted) {
+        pairingAttempted = true;
         pairingCodeInFlight = true;
         try {
           const code = await Promise.race([
@@ -142,7 +157,8 @@ class WhatsAppManager {
         const statusCode = update.lastDisconnect?.error?.output?.statusCode;
         const loggedOut = statusCode === DisconnectReason.loggedOut;
         await this.store.updateAccount(id, { status: loggedOut ? "вышел из аккаунта" : "соединение прервано" });
-        if (!loggedOut && this.store.listAccounts().some(item => item.id === id)) {
+        const currentAccount = this.store.listAccounts().find(item => item.id === id);
+        if (!loggedOut && currentAccount && (!currentAccount.phone || state.creds.registered)) {
           const oldTimer = this.reconnectTimers.get(id);
           if (oldTimer) clearTimeout(oldTimer);
           const timer = setTimeout(() => {
