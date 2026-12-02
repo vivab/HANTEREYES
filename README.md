@@ -4,7 +4,7 @@ Owner-controlled Telegram bot for linking and managing WhatsApp Web companion se
 
 ## Features
 - Owner-only Telegram access through numeric Telegram user IDs.
-- Creates a separate WhatsApp Web session and sends its live QR code to the admin chat.
+- Creates separate WhatsApp Web companion sessions either by sending a live QR code to the admin chat or by requesting a phone-number pairing code.
 - The account owner scans the QR in WhatsApp: **Settings → Linked devices → Link a device**.
 - Supports multiple separate WhatsApp accounts/sessions.
 - Persists session credentials in the configured data directory and reconnects sessions after restart.
@@ -15,7 +15,7 @@ Owner-controlled Telegram bot for linking and managing WhatsApp Web companion se
 ## QR direction and limitation
 
 - The QR inspector can recognize a WhatsApp Web linked-device QR, but it does not approve or authenticate that QR.
-- A WhatsApp Web QR is intended to be scanned by the account's primary phone. A Baileys session created by this bot is a companion device and cannot act as the primary phone to approve another companion link.
+- A WhatsApp Web QR sent by HANTEREYES must be scanned by the account's primary phone. A Baileys session created by this bot is a companion device and cannot act as the primary phone to approve another companion link. A QR image sent by the user to the bot is only inspected; it is not used to log in.
 
 ## Important
 This integration uses the community-maintained Baileys library to connect through the WhatsApp Web multi-device protocol. It is **not an official WhatsApp Business API** and is not affiliated with WhatsApp. Compatibility can change, and WhatsApp may disconnect sessions or restrict use. Use only accounts you own or are explicitly authorized to manage, and follow WhatsApp's terms.
@@ -40,7 +40,7 @@ After deploying, run `npm install` (the host normally does this automatically), 
 ## Commands
 - `/start` — open the menu
 - `/help` — linking instructions
-- **Привязать WhatsApp** — create a new session and receive its QR
+- **По QR** — create a new session and receive its live QR; scan it with the account's primary phone\n- **По номеру** — request a phone-number pairing code
 - **Аккаунты** — view sessions and remove one with confirmation
 - **Проверить QR-фото** — inspect an image without linking it
 
