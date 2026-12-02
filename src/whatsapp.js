@@ -57,6 +57,7 @@ class WhatsAppManager {
     const id = crypto.randomBytes(4).toString("hex");
     const registration = createNewStore(normalizedPhone, { name: "HANTEREYES" });
     await requestSmsCode(registration, "sms");
+    registration.codePending = true;
     saveStore(registration, storeFileFor(this.sessionsDir, registration.phoneNumber));
 
     const account = {
