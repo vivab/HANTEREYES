@@ -1,8 +1,7 @@
 FROM node:20-alpine
 
-# Baileys has a dependency fetched from Git, so git must be available
-# during npm installation. Build tools are included for native modules.
-RUN apk add --no-cache git python3 make g++
+# Build tools are included for native modules such as sharp.
+RUN apk add --no-cache python3 make g++
 
 WORKDIR /app
 
