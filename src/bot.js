@@ -26,15 +26,34 @@ function createBot(bot, config, store, whatsapp) {
     "Чтобы подключить HANTEREYES: нажми «Привязать WhatsApp», затем отсканируй QR, который пришлёт бот, основным телефоном в WhatsApp → Связанные устройства → Привязать устройство. Если прислать боту QR со страницы WhatsApp Web, бот сможет проверить его формат, но не сможет подтвердить его существующей Baileys-сессией: такой QR должен сканировать основной телефон. Подключай только свои аккаунты."
   ));
 
+  const pendingPhoneChats = new Set();
+
   bot.callbackQuery("add_account", async ctx => {
     await ctx.answerCallbackQuery();
-    await ctx.reply("⏳ Создаю отдельную сессию WhatsApp и готовлю QR…");
+    pendingPhoneChats.add(ctx.chat.id);
+    await ctx.reply(
+      "📱 Отправь номер WhatsApp, который хочешь подключить, вместе с кодом страны.\\n" +
+      "Только цифры, например: 15551234567.\\n\\n" +
+      "Бот запросит временный код привязки; ты введёшь его в WhatsApp на основном телефоне. Подключай только свой аккаунт."
+    );
+  });
+
+  bot.on("message:text", async (ctx, next) => {
+    if (!pendingPhoneChats.has(ctx.chat.id)) return next();
+    const raw = ctx.message.text.trim();
+    const phone = raw.replace(/[\\s()+-]/g, "");
+    if (!/^\\d{8,15}$/.test(phone)) {
+      await ctx.reply("Номер не распознан. Отправь 8–15 цифр вместе с кодом страны, без букв.");
+      return;
+    }
+    pendingPhoneChats.delete(ctx.chat.id);
+    await ctx.reply("⏳ Запрашиваю код привязки WhatsApp…");
     try {
-      const id = await whatsapp.addAccount(ctx.chat.id);
-      await store.addEvent({ type: "whatsapp_link", result: "qr_created", accountId: id });
+      const id = await whatsapp.addAccount(ctx.chat.id, phone);
+      await store.addEvent({ type: "whatsapp_link", result: "pairing_code_requested", accountId: id });
     } catch (error) {
-      console.error("WhatsApp link start failed:", error.message);
-      await ctx.reply("Не удалось создать QR. Проверь логи хостинга и попробуй ещё раз.");
+      console.error("WhatsApp pairing start failed:", error.message);
+      await ctx.reply("Не удалось запросить код: " + error.message);
     }
   });
 
