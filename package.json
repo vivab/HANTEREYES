@@ -1,25 +1,19 @@
 {
   "name": "hantereyes",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "private": true,
-  "description": "Owner-only Telegram bot for WhatsApp QR linking and session management",
+  "description": "Owner-only Telegram bot for primary WhatsApp registration and QR companion approval",
   "main": "src/index.js",
   "scripts": {
     "start": "node src/index.js",
     "check": "node --check src/index.js && node --check src/config.js && node --check src/qr.js && node --check src/qr-inspector.js && node --check src/store.js && node --check src/bot.js && node --check src/whatsapp.js"
   },
-  "engines": {
-    "node": ">=20"
-  },
+  "engines": { "node": ">=20" },
   "dependencies": {
-    "@whiskeysockets/baileys": "6.7.24",
     "dotenv": "^16.4.7",
     "grammy": "^1.35.0",
     "jsqr": "^1.4.0",
-    "qrcode": "^1.5.4",
-    "sharp": "^0.33.5"
-  },
-  "overrides": {
-    "libsignal": "npm:libsignal@6.0.0"
+    "sharp": "^0.33.5",
+    "whalibmob": "5.40.44"
   }
 }
