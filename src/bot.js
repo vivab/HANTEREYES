@@ -12,7 +12,9 @@ function createBot(bot, config, store, whatsapp) {
   });
 
   const menu = () => new InlineKeyboard()
-    .text("➕ Привязать WhatsApp", "add_account")
+    .text("➕ По номеру", "add_account")
+    .text("📷 По QR", "add_qr_account")
+    .row()
     .text("📱 Аккаунты", "accounts")
     .row()
     .text("📷 Проверить QR-фото", "help_qr")
@@ -23,10 +25,26 @@ function createBot(bot, config, store, whatsapp) {
     { reply_markup: menu() }
   ));
   bot.command("help", ctx => ctx.reply(
-    "Чтобы подключить HANTEREYES: нажми «Привязать WhatsApp», отправь номер с кодом страны, затем введи полученный временный код в WhatsApp на основном телефоне: Связанные устройства → Привязать устройство → Привязать по номеру телефона. QR-фото, отправленное боту, пока используется только для проверки формата. Подключай только свои аккаунты."
+    "Чтобы подключить HANTEREYES, выбери «По номеру» и введи временный код на основном телефоне либо выбери «По QR» и отсканируй QR, который бот пришлёт, через WhatsApp → Связанные устройства → Привязать устройство. QR-фото, которое ты отправляешь боту, проверяется отдельно и само по себе не авторизует аккаунт. Подключай только свои аккаунты."
   ));
 
   const pendingPhoneChats = new Set();
+
+  bot.callbackQuery("add_qr_account", async ctx => {
+    await ctx.answerCallbackQuery();
+    await ctx.reply(
+      "⏳ Создаю отдельную WhatsApp Web-сессию. Сейчас пришлю QR.\n\n" +
+      "Открой WhatsApp на основном телефоне нужного аккаунта → Связанные устройства → Привязать устройство и отсканируй QR из следующего сообщения.\n" +
+      "QR действует недолго; не пересылай его другим людям."
+    );
+    try {
+      const id = await whatsapp.addQrAccount(ctx.chat.id);
+      await store.addEvent({ type: "whatsapp_link", result: "qr_session_created", accountId: id });
+    } catch (error) {
+      console.error("WhatsApp QR linking start failed:", error.message);
+      await ctx.reply("Не удалось создать QR-сессию: " + error.message);
+    }
+  });
 
   bot.callbackQuery("add_account", async ctx => {
     await ctx.answerCallbackQuery();
@@ -135,7 +153,7 @@ function createBot(bot, config, store, whatsapp) {
           "Формат ссылки: подтверждён\n" +
           "Структура: " + result.segmentCount + " частей; ключи имеют ожидаемую длину\n" +
           "Длина QR: " + result.payloadLength + " символов\n\n" +
-          "Сам QR не сохранён и не показан. Это только проверка формата, не авторизация.\n\n⚠️ Такой QR должен отсканировать основной телефон аккаунта: WhatsApp → Связанные устройства → Привязать устройство. Аккаунты, уже подключённые к HANTEREYES через Baileys, не могут подтвердить эту привязку вместо основного телефона.\n\nЧтобы подключить HANTEREYES к своему аккаунту, нажми «Привязать WhatsApp» и отсканируй QR, который пришлёт бот, основным телефоном.";
+          "Сам QR не сохранён и не показан. Это только проверка формата, не авторизация.\n\n⚠️ Такой QR должен отсканировать основной телефон аккаунта: WhatsApp → Связанные устройства → Привязать устройство. Аккаунты, уже подключённые к HANTEREYES через Baileys, не могут подтвердить эту привязку вместо основного телефона.\n\nЧтобы подключить новую сессию HANTEREYES, выбери «По QR» в меню: бот создаст отдельный QR, который нужно отсканировать основным телефоном.";
       } else {
         message = "✅ QR успешно распознан, но формат привязки WhatsApp не подтверждён.\n" +
           "Форма данных: " + result.shape + "\n" +
