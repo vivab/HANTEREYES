@@ -35,8 +35,7 @@ A QR is a temporary authentication credential. Never forward it to anyone. The b
 
 Use a persistent disk for DATA_DIR; otherwise WhatsApp sessions and saved history may be lost on redeploy/restart.
 
-## Bot workflow
-1. /start — open the menu.
+Previous Baileys companion sessions are not migrated into primary mobile sessions. On startup they are labelled as legacy sessions; remove them from the Accounts menu if you no longer need their local files.\n\n## Bot workflow\n1. /start — open the menu.
 2. Сделать бот главным — confirm the transfer warning, enter the phone number, then enter the SMS code.
 3. Сканировать QR — send a WhatsApp Web QR image to the private chat and confirm the approval.
 4. Аккаунты — view and remove local sessions.
