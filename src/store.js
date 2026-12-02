@@ -1,11 +1,14 @@
 const fs = require("node:fs/promises");
 const path = require("node:path");
+const crypto = require("node:crypto");
 
 class Store {
   constructor(directory) {
     this.directory = directory;
     this.file = path.join(directory, "state.json");
     this.state = { events: [], accounts: [] };
+    // All writes share one queue so concurrent updates cannot race on disk.
+    this.saveQueue = Promise.resolve();
   }
 
   async init() {
@@ -23,9 +26,23 @@ class Store {
   }
 
   async save() {
-    const temporary = this.file + ".tmp";
-    await fs.writeFile(temporary, JSON.stringify(this.state, null, 2), { mode: 0o600 });
-    await fs.rename(temporary, this.file);
+    const write = this.saveQueue.then(async () => {
+      // Take the snapshot inside the queue, after earlier writes have finished.
+      const snapshot = JSON.stringify(this.state, null, 2);
+      const temporary = this.file + "." + process.pid + "." + crypto.randomBytes(6).toString("hex") + ".tmp";
+      try {
+        await fs.writeFile(temporary, snapshot, { mode: 0o600 });
+        await fs.rename(temporary, this.file);
+      } catch (error) {
+        await fs.rm(temporary, { force: true }).catch(() => {});
+        throw error;
+      }
+    });
+
+    // Keep the queue usable after a failed write, while returning the real
+    // failure to the caller that requested this save.
+    this.saveQueue = write.catch(() => {});
+    return write;
   }
 
   async addEvent(event) {
