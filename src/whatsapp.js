@@ -96,10 +96,11 @@ class WhatsAppManager {
     }
 
     socket.ev.on("connection.update", async update => {
-      // Pairing-code requests sent on the early "connecting" event can race
-      // the WebSocket handshake and fail with 428 "Connection Closed".
-      // Wait for Baileys' QR event, then allow the transport a short settle period.
-      if (update.qr &&
+      // Pairing-code mode may not emit a QR event. Start from the socket's
+      // connecting event (or QR event, when present), then allow the transport
+      // time to settle before requesting the phone pairing code. The per-socket
+      // guard and account cooldown prevent duplicate requests.
+      if ((update.connection === "connecting" || update.qr) &&
           account.phone && !state.creds.registered &&
           !pairingCodeRequested && !pairingCodeInFlight && !pairingAttempted) {
         pairingAttempted = true;
