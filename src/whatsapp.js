@@ -65,33 +65,64 @@ class WhatsAppManager {
     this.sessions.set(id, socket);
     socket.ev.on("creds.update", saveCreds);
     let pairingCodeRequested = false;
-    socket.ev.on("connection.update", async update => {
-      if (update.qr && account.phone && !state.creds.registered && !pairingCodeRequested) {
-        pairingCodeRequested = true;
+    let pairingCodeInFlight = false;
+    let pairingTimeout;
+    if (account.phone && !state.creds.registered) {
+      pairingTimeout = setTimeout(async () => {
+        if (pairingCodeRequested) return;
+        await this.store.updateAccount(id, { status: "тайм-аут ожидания WhatsApp" });
         try {
-          const code = await socket.requestPairingCode(account.phone);
+          await this.api.sendMessage(account.chatId,
+            "⌛ WhatsApp не начал выдавать код за 30 секунд. Проверь логи BotHost; попробуй позже. Номер аккаунта: " + account.phone
+          );
+        } catch (sendError) {
+          console.error("Pairing timeout notification failed:", sendError.message);
+        }
+      }, 30000);
+    }
+
+    socket.ev.on("connection.update", async update => {
+      if ((update.connection === "connecting" || update.qr) &&
+          account.phone && !state.creds.registered &&
+          !pairingCodeRequested && !pairingCodeInFlight) {
+        pairingCodeInFlight = true;
+        try {
+          const code = await Promise.race([
+            socket.requestPairingCode(account.phone),
+            new Promise((_, reject) => setTimeout(
+              () => reject(new Error("WhatsApp не ответил на запрос кода за 20 секунд")),
+              20000
+            ))
+          ]);
+          pairingCodeRequested = true;
+          if (pairingTimeout) clearTimeout(pairingTimeout);
           await this.store.updateAccount(id, { status: "ожидает подтверждения кодом" });
           await this.api.sendMessage(account.chatId,
-            "🔐 Код привязки для " + account.label + ":\n\n" +
-            "<code>" + code + "</code>\n\n" +
-            "На телефоне открой WhatsApp → Связанные устройства → Привязать устройство → Привязать по номеру телефона и введи этот код.\n" +
+            "🔐 Код привязки для " + account.label + ":\\n\\n" +
+            "<code>" + code + "</code>\\n\\n" +
+            "На телефоне открой WhatsApp → Связанные устройства → Привязать устройство → Привязать по номеру телефона и введи этот код.\\n" +
             "Код временный. Никому его не пересылай. После подтверждения бот сохранит сессию автоматически.",
             { parse_mode: "HTML" }
           );
         } catch (error) {
-          pairingCodeRequested = false;
-          console.error("WhatsApp pairing-code request failed:", error.message);
+          console.error("WhatsApp pairing-code request failed:", error.stack || error.message);
           await this.store.updateAccount(id, { status: "ошибка получения кода" });
-          await this.api.sendMessage(account.chatId,
-            "❌ WhatsApp не выдал код привязки: " + error.message +
-            "\nПроверь номер и попробуй добавить аккаунт заново."
-          );
+          try {
+            await this.api.sendMessage(account.chatId,
+              "❌ Не удалось получить код привязки: " + error.message +
+              "\\nПроверь номер, доступность WhatsApp и логи BotHost. Попробуй добавить аккаунт заново."
+            );
+          } catch (sendError) {
+            console.error("Pairing error notification failed:", sendError.message);
+          }
+        } finally {
+          pairingCodeInFlight = false;
         }
       } else if (update.qr && !account.phone) {
         try {
           const image = await QRCode.toBuffer(update.qr, { type: "png", width: 520, margin: 2 });
           await this.api.sendPhoto(account.chatId, new InputFile(image, "whatsapp-" + id + ".png"), {
-            caption: "📲 QR для " + account.label + "\n\nОткрой WhatsApp на своём телефоне → Связанные устройства → Привязать устройство и отсканируй этот QR. Используй самый свежий QR; он быстро истекает. Никому его не пересылай."
+            caption: "📲 QR для " + account.label + "\\n\\nОткрой WhatsApp на своём телефоне → Связанные устройства → Привязать устройство и отсканируй этот QR. Используй самый свежий QR; он быстро истекает. Никому его не пересылай."
           });
           await this.store.updateAccount(id, { status: "ожидает сканирования" });
         } catch (error) {
