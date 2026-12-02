@@ -59,6 +59,20 @@ class WhatsAppManager {
     return id;
   }
 
+  async addQrAccount(chatId) {
+    const id = crypto.randomBytes(4).toString("hex");
+    const number = this.store.listAccounts().length + 1;
+    await this.store.addAccount({
+      id,
+      label: "Аккаунт " + number,
+      chatId,
+      status: "готовится QR",
+      createdAt: new Date().toISOString()
+    });
+    await this.connect(id);
+    return id;
+  }
+
   async connect(id) {
     if (!/^[a-f0-9]{8}$/.test(id)) throw new Error("Invalid account ID");
     if (this.sessions.has(id)) return;
