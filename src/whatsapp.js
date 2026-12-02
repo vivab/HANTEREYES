@@ -20,7 +20,16 @@ class WhatsAppManager {
   async init() {
     await fs.mkdir(this.sessionsDir, { recursive: true, mode: 0o700 });
     for (const account of this.store.listAccounts()) {
-      if (account.mode !== "primary" || !account.phone || account.status === "logged_out") continue;
+      if (account.mode !== "primary") {
+        if (account.mode !== "legacy") {
+          await this.store.updateAccount(account.id, {
+            mode: "legacy",
+            status: "старая companion-сессия Baileys — не перенесена"
+          });
+        }
+        continue;
+      }
+      if (!account.phone || account.status === "logged_out") continue;
       try {
         const saved = loadStore(storeFileFor(this.sessionsDir, account.phone));
         if (saved && saved.registered) {
@@ -204,6 +213,8 @@ class WhatsAppManager {
           await fs.rm(path.join(this.sessionsDir, name), { recursive: true, force: true });
         }
       }
+    } else if (account.id) {
+      await fs.rm(path.join(this.sessionsDir, account.id), { recursive: true, force: true });
     }
     for (const [chatId, pending] of this.pendingRegistrations) {
       if (pending.id === id) this.pendingRegistrations.delete(chatId);
