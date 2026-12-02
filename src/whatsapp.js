@@ -1,11 +1,12 @@
 const fs = require("node:fs/promises");
 const path = require("node:path");
 const crypto = require("node:crypto");
-const QRCode = require("qrcode");
-const { InputFile } = require("grammy");
-const baileys = require("@whiskeysockets/baileys");
-const makeWASocket = baileys.default || baileys;
-const { useMultiFileAuthState, DisconnectReason, Browsers, fetchLatestBaileysVersion } = baileys;
+const wa = require("whalibmob");
+
+const {
+  WhalibmobClient, createNewStore, loadStore, saveStore,
+  requestSmsCode, verifyCode, storeFileFor, Cli, PrimaryLinkQr
+} = wa;
 
 class WhatsAppManager {
   constructor(api, store, dataDir) {
@@ -13,246 +14,201 @@ class WhatsAppManager {
     this.store = store;
     this.sessionsDir = path.join(dataDir, "whatsapp");
     this.sessions = new Map();
-    this.reconnectTimers = new Map();
+    this.pendingRegistrations = new Map();
   }
 
   async init() {
     await fs.mkdir(this.sessionsDir, { recursive: true, mode: 0o700 });
     for (const account of this.store.listAccounts()) {
-      // Pending phone-link attempts are not restarted automatically.
-      if (account.status !== "logged_out" &&
-          !(account.phone && account.pairingRequestedAt && account.status !== "подключён")) {
-        this.connect(account.id).catch(error => {
-          console.error("WhatsApp reconnect failed:", account.id, error.message);
-        });
-      }
-    }
-  }
-
-  async addAccount(chatId, phone) {
-    const normalizedPhone = String(phone || "").replace(/\D/g, "");
-    if (!/^\d{8,15}$/.test(normalizedPhone)) {
-      throw new Error("Введите номер с кодом страны, только цифры (8–15 знаков).");
-    }
-    const now = Date.now();
-    const previousAttempt = this.store.listAccounts()
-      .filter(item => item.phone === normalizedPhone && item.pairingRequestedAt)
-      .reduce((latest, item) => Math.max(latest, Number(item.pairingRequestedAt) || 0), 0);
-    const cooldownMs = 120000;
-    const remaining = cooldownMs - (now - previousAttempt);
-    if (remaining > 0) {
-      const seconds = Math.ceil(remaining / 1000);
-      throw new Error("Для этого номера действует пауза. Следующий запрос кода можно сделать через " + seconds + " сек. Не запрашивай код чаще одного раза в 2 минуты.");
-    }
-    const id = crypto.randomBytes(4).toString("hex");
-    const number = this.store.listAccounts().length + 1;
-    await this.store.addAccount({
-      id,
-      label: "Аккаунт " + number,
-      phone: normalizedPhone,
-      pairingRequestedAt: now,
-      chatId,
-      status: "готовится код привязки",
-      createdAt: new Date().toISOString()
-    });
-    await this.connect(id);
-    return id;
-  }
-
-  async addQrAccount(chatId) {
-    const id = crypto.randomBytes(4).toString("hex");
-    const number = this.store.listAccounts().length + 1;
-    await this.store.addAccount({
-      id,
-      label: "Аккаунт " + number,
-      chatId,
-      status: "готовится QR",
-      createdAt: new Date().toISOString()
-    });
-    await this.connect(id);
-    return id;
-  }
-
-  async connect(id) {
-    if (!/^[a-f0-9]{8}$/.test(id)) throw new Error("Invalid account ID");
-    if (this.sessions.has(id)) return;
-    const account = this.store.listAccounts().find(item => item.id === id);
-    if (!account) throw new Error("Account not found");
-
-    const folder = path.join(this.sessionsDir, id);
-    await fs.mkdir(folder, { recursive: true, mode: 0o700 });
-    const { state, saveCreds } = await useMultiFileAuthState(folder);
-
-    // WhatsApp Web changes its protocol revision independently of the
-    // Baileys npm package. Fetch the current compatible revision, but never
-    // let a slow version lookup block account startup indefinitely.
-    let waVersion;
-    if (typeof fetchLatestBaileysVersion === "function") {
-      let versionTimer;
+      if (account.mode !== "primary" || !account.phone || account.status === "logged_out") continue;
       try {
-        const result = await Promise.race([
-          fetchLatestBaileysVersion(),
-          new Promise((_, reject) => {
-            versionTimer = setTimeout(() => reject(new Error("WA version lookup timed out")), 8000);
-          })
-        ]);
-        if (Array.isArray(result?.version) && result.version.length === 3) {
-          waVersion = result.version;
-          console.log("Using WhatsApp Web protocol version:", waVersion.join("."));
+        const saved = loadStore(storeFileFor(this.sessionsDir, account.phone));
+        if (saved && saved.registered) {
+          await this.startPrimaryAccount(account, saved, false);
+        } else if (saved && saved.codePending && account.chatId) {
+          this.pendingRegistrations.set(account.chatId, { id: account.id, phone: account.phone, store: saved });
+          await this.api.sendMessage(account.chatId,
+            "⏳ Для +" + account.phone + " уже запрашивался SMS-код. Если он ещё действителен, отправь его сюда (6 цифр).");
         }
       } catch (error) {
-        console.warn("Could not fetch current WhatsApp Web version; using Baileys bundled default:", error.message);
-      } finally {
-        if (versionTimer) clearTimeout(versionTimer);
+        console.error("WhatsApp primary restore failed:", account.id, error.message);
+        await this.store.updateAccount(account.id, { status: "ошибка восстановления" });
       }
-    } else {
-      console.warn("Baileys does not export fetchLatestBaileysVersion; using bundled default");
+    }
+  }
+
+  async requestPrimaryCode(chatId, phone) {
+    const normalizedPhone = String(phone || "").replace(/\D/g, "");
+    if (!/^\d{8,15}$/.test(normalizedPhone)) {
+      throw new Error("Нужен номер с кодом страны, только цифры (8–15 знаков).");
+    }
+    const existing = this.store.listAccounts().find(item =>
+      item.mode === "primary" && item.phone === normalizedPhone && item.status !== "logged_out"
+    );
+    if (existing && this.sessions.has(existing.id)) {
+      throw new Error("Этот номер уже подключён как главный аккаунт.");
+    }
+    const previousAttempt = this.store.listAccounts()
+      .filter(item => item.phone === normalizedPhone && item.mode === "primary")
+      .reduce((latest, item) => Math.max(latest, Number(item.codeRequestedAt) || 0), 0);
+    const remaining = 120000 - (Date.now() - previousAttempt);
+    if (remaining > 0) throw new Error("Подожди " + Math.ceil(remaining / 1000) + " сек. перед следующим запросом кода.");
+
+    const id = crypto.randomBytes(4).toString("hex");
+    const registration = createNewStore(normalizedPhone, { name: "HANTEREYES" });
+    await requestSmsCode(registration, "sms");
+    saveStore(registration, storeFileFor(this.sessionsDir, registration.phoneNumber));
+
+    const account = {
+      id,
+      label: "Главный аккаунт " + (this.store.listAccounts().length + 1),
+      phone: registration.phoneNumber,
+      mode: "primary",
+      chatId,
+      status: "ожидает SMS-код",
+      codeRequestedAt: Date.now(),
+      createdAt: new Date().toISOString()
+    };
+    await this.store.addAccount(account);
+    this.pendingRegistrations.set(chatId, { id, phone: registration.phoneNumber, store: registration });
+    return account;
+  }
+
+  hasPendingRegistration(chatId) {
+    return this.pendingRegistrations.has(chatId);
+  }
+
+  async confirmPrimaryCode(chatId, code) {
+    const pending = this.pendingRegistrations.get(chatId);
+    if (!pending) throw new Error("Нет ожидающей регистрации. Сначала запроси SMS-код.");
+    const normalized = String(code || "").replace(/\D/g, "");
+    if (!/^\d{6}$/.test(normalized)) throw new Error("Код должен состоять из 6 цифр.");
+
+    const result = await verifyCode(pending.store, normalized);
+    if (!result || !["ok", "sent", "verified"].includes(result.status)) {
+      throw new Error("WhatsApp не подтвердил регистрацию. Статус: " + (result?.status || "неизвестен"));
     }
 
-    const socket = makeWASocket({
-      ...(waVersion ? { version: waVersion } : {}),
-      auth: state,
-      browser: Browsers.ubuntu("Chrome"),
-      syncFullHistory: false,
-      markOnlineOnConnect: false
+    pending.store.registered = true;
+    pending.store.codePending = false;
+    const phone = pending.store.phoneNumber;
+    saveStore(pending.store, storeFileFor(this.sessionsDir, phone));
+    this.pendingRegistrations.delete(chatId);
+    await this.store.updateAccount(pending.id, {
+      phone,
+      status: "регистрация подтверждена, запускаю главный клиент"
     });
-    this.sessions.set(id, socket);
-    socket.ev.on("creds.update", saveCreds);
-    let pairingCodeRequested = false;
-    let pairingCodeInFlight = false;
-    let pairingAttempted = false;
-    let pairingTimeout;
-    if (account.phone && !state.creds.registered) {
-      pairingTimeout = setTimeout(async () => {
-        if (pairingCodeRequested) return;
-        await this.store.updateAccount(id, { status: "тайм-аут ожидания WhatsApp" });
-        try {
-          await this.api.sendMessage(account.chatId,
-            "⌛ WhatsApp не начал выдавать код за 30 секунд. Проверь логи BotHost; попробуй позже. Номер аккаунта: " + account.phone
-          );
-        } catch (sendError) {
-          console.error("Pairing timeout notification failed:", sendError.message);
-        }
-      }, 30000);
+
+    const account = this.store.listAccounts().find(item => item.id === pending.id);
+    await this.startPrimaryAccount(account, pending.store, true);
+    return account;
+  }
+
+  async startPrimaryAccount(account, savedStore, notify = true) {
+    if (!account || !account.phone) throw new Error("Не найден номер главного аккаунта.");
+    if (this.sessions.has(account.id)) return this.sessions.get(account.id);
+
+    const client = new WhalibmobClient({
+      sessionDir: this.sessionsDir,
+      messageStore: { perChat: 100, maxMessages: 20000 }
+    });
+    client.on("connected", async () => {
+      await this.store.updateAccount(account.id, { status: "главный аккаунт подключён" });
+      if (notify && account.chatId) {
+        await this.api.sendMessage(account.chatId,
+          "✅ WhatsApp подключён как главный аккаунт: +" + account.phone +
+          "\nТеперь можешь отправить боту QR WhatsApp Web — он сможет подтвердить привязку.");
+      }
+    });
+    client.on("primary_link_invitation", async () => {
+      if (account.chatId) {
+        await this.api.sendMessage(account.chatId,
+          "🔔 WhatsApp Web запросил привязку к главному аккаунту. Отправь сюда QR-код со страницы привязки, чтобы проверить и подтвердить его.");
+      }
+    });
+    client.on("primary_link_progress", event => {
+      console.log("Primary link progress:", account.id, event?.phase || "unknown");
+    });
+    client.on("error", error => {
+      console.error("WhatsApp primary client error:", account.id, error.message);
+    });
+
+    this.sessions.set(account.id, client);
+    try {
+      await client.init(account.phone);
+      await this.store.updateAccount(account.id, { status: "главный аккаунт подключён" });
+      return client;
+    } catch (error) {
+      this.sessions.delete(account.id);
+      await this.store.updateAccount(account.id, { status: "ошибка подключения" });
+      throw error;
     }
+  }
 
-    socket.ev.on("connection.update", async update => {
-      // Baileys emits a QR update in pairing-code mode too. Wait for that
-      // event: calling requestPairingCode on the earlier connecting event can
-      // race the WebSocket handshake and fail with "Connection Closed".
-      if (update.connection || update.qr || update.lastDisconnect) {
-        const closeCode = update.lastDisconnect?.error?.output?.statusCode || null;
-        const closeMessage = update.lastDisconnect?.error?.message || null;
-        console.log("WhatsApp connection update:", {
-          accountId: id,
-          connection: update.connection || null,
-          hasQr: Boolean(update.qr),
-          closeCode,
-          closeMessage
-        });
-      }
+  getPrimaryAccount() {
+    return this.store.listAccounts().find(account =>
+      account.mode === "primary" && this.sessions.has(account.id)
+    ) || null;
+  }
 
-      if (update.qr &&
-          account.phone && !state.creds.registered &&
-          !pairingCodeRequested && !pairingCodeInFlight && !pairingAttempted) {
-        pairingAttempted = true;
-        pairingCodeInFlight = true;
-        try {
-          const code = await Promise.race([
-            socket.requestPairingCode(account.phone),
-            new Promise((_, reject) => setTimeout(
-              () => reject(new Error("WhatsApp не ответил на запрос кода за 20 секунд")),
-              20000
-            ))
-          ]);
-          pairingCodeRequested = true;
-          if (pairingTimeout) clearTimeout(pairingTimeout);
-          await this.store.updateAccount(id, { status: "ожидает подтверждения кодом" });
-          await this.api.sendMessage(account.chatId,
-            "🔐 Код привязки для " + account.label + ":\n\n" +
-            "<code>" + code + "</code>\n\n" +
-            "На телефоне открой WhatsApp → Связанные устройства → Привязать устройство → Привязать по номеру телефона и введи этот код.\n" +
-            "Код временный. Никому его не пересылай. После подтверждения бот сохранит сессию автоматически.",
-            { parse_mode: "HTML" }
-          );
-        } catch (error) {
-          const disconnectCode = error?.output?.statusCode || error?.statusCode || "unknown";
-          console.error("WhatsApp pairing-code request failed:", {
-            accountId: id,
-            statusCode: disconnectCode,
-            message: error.message,
-            lastDisconnect: socket.ws?.readyState
-          }, error.stack || "");
+  async previewPrimaryQr(payload) {
+    const account = this.getPrimaryAccount();
+    if (!account) throw new Error("Сначала зарегистрируй и подключи главный WhatsApp-аккаунт по SMS.");
+    PrimaryLinkQr.parseCompanionQr(payload);
+    const client = this.sessions.get(account.id);
+    const readiness = await client.getPrimaryLinkReadiness();
+    if (!readiness || readiness.ready !== true) {
+      const blockers = Array.isArray(readiness?.blockers)
+        ? readiness.blockers.map(item => item.code || item.detail || "unknown").join(", ")
+        : "не удалось проверить готовность";
+      throw new Error("Главный аккаунт пока не готов подтвердить QR: " + blockers);
+    }
+    return {
+      account,
+      history: readiness.history || {},
+      needsConfirmation: Boolean(readiness.needsConfirmation)
+    };
+  }
 
-          await this.store.updateAccount(id, { status: "ошибка получения кода" });
-          try {
-            await this.api.sendMessage(account.chatId,
-              "❌ Не удалось получить код привязки: " + error.message +
-              "\nПроверь номер, доступность WhatsApp и логи BotHost. Попробуй добавить аккаунт заново."
-            );
-          } catch (sendError) {
-            console.error("Pairing error notification failed:", sendError.message);
-          }
-        } finally {
-          if (pairingTimeout) clearTimeout(pairingTimeout);
-          pairingCodeInFlight = false;
-        }
-      } else if (update.qr && !account.phone) {
-        try {
-          const image = await QRCode.toBuffer(update.qr, { type: "png", width: 520, margin: 2 });
-          await this.api.sendPhoto(account.chatId, new InputFile(image, "whatsapp-" + id + ".png"), {
-            caption: "📲 QR для " + account.label + "\n\nОткрой WhatsApp на своём телефоне → Связанные устройства → Привязать устройство и отсканируй этот QR. Используй самый свежий QR; он быстро истекает. Никому его не пересылай."
-          });
-          await this.store.updateAccount(id, { status: "ожидает сканирования" });
-        } catch (error) {
-          console.error("QR delivery failed:", error.message);
-        }
-      }
-      if (update.connection === "open") {
-        const rawId = socket.user && socket.user.id ? socket.user.id : "";
-        const phone = rawId.split(":")[0].split("@")[0] || null;
-        await this.store.updateAccount(id, { status: "подключён", phone });
-        await this.api.sendMessage(account.chatId, "✅ " + account.label + " успешно подключён" + (phone ? ": " + phone : "") + ".");
-      }
-
-      if (update.connection === "close") {
-        this.sessions.delete(id);
-        const statusCode = update.lastDisconnect?.error?.output?.statusCode;
-        const loggedOut = statusCode === DisconnectReason.loggedOut;
-        await this.store.updateAccount(id, { status: loggedOut ? "вышел из аккаунта" : "соединение прервано" });
-        const currentAccount = this.store.listAccounts().find(item => item.id === id);
-        if (!loggedOut && currentAccount && (!currentAccount.phone || state.creds.registered)) {
-          const oldTimer = this.reconnectTimers.get(id);
-          if (oldTimer) clearTimeout(oldTimer);
-          const timer = setTimeout(() => {
-            this.reconnectTimers.delete(id);
-            this.connect(id).catch(error => console.error("WhatsApp reconnect failed:", error.message));
-          }, 5000);
-          this.reconnectTimers.set(id, timer);
-        }
-      }
+  async approvePrimaryQr(payload) {
+    const account = this.getPrimaryAccount();
+    if (!account) throw new Error("Главный аккаунт не подключён.");
+    const client = this.sessions.get(account.id);
+    const output = [];
+    const result = await Cli.LinkCommands.runLinkQr({
+      client,
+      payload,
+      confirm: async () => true,
+      print: line => output.push(String(line))
     });
+    if (result.status === "sent") {
+      await this.store.updateAccount(account.id, { status: "главный аккаунт подключён; QR подтверждён" });
+    }
+    return { account, result, output };
   }
 
   async removeAccount(id) {
-    if (!/^[a-f0-9]{8}$/.test(id)) throw new Error("Invalid account ID");
-    const socket = this.sessions.get(id);
-    let remoteLogout = false;
-    if (socket) {
-      try {
-        await socket.logout();
-        remoteLogout = true;
-      } catch (error) {
-        console.error("WhatsApp logout failed:", error.message);
-      }
+    const account = this.store.listAccounts().find(item => item.id === id);
+    if (!account) return false;
+    const client = this.sessions.get(id);
+    if (client) {
+      try { await client.disconnect(); }
+      catch (error) { console.error("WhatsApp disconnect failed:", error.message); }
       this.sessions.delete(id);
     }
-    const timer = this.reconnectTimers.get(id);
-    if (timer) clearTimeout(timer);
-    this.reconnectTimers.delete(id);
-    await fs.rm(path.join(this.sessionsDir, id), { recursive: true, force: true });
+    if (account.mode === "primary" && account.phone) {
+      const prefix = account.phone + ".";
+      for (const name of await fs.readdir(this.sessionsDir).catch(() => [])) {
+        if (name === account.phone || name.startsWith(prefix)) {
+          await fs.rm(path.join(this.sessionsDir, name), { recursive: true, force: true });
+        }
+      }
+    }
+    for (const [chatId, pending] of this.pendingRegistrations) {
+      if (pending.id === id) this.pendingRegistrations.delete(chatId);
+    }
     await this.store.removeAccount(id);
-    return remoteLogout;
+    return true;
   }
 }
 
