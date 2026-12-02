@@ -15,8 +15,7 @@ function inspectWhatsAppLinkPayload(value) {
   try {
     const url = new URL(value);
     const allowed =
-      (url.protocol === "https:" && url.hostname === "wa.me" && url.pathname === "/settings/linked_devices") ||
-      (url.protocol === "whatsapp:" && url.hostname === "settings" && url.pathname === "/linked_devices");
+      (url.protocol === "https:" && url.hostname === "wa.me" && url.pathname === "/settings/linked_devices");
     if (!allowed || !url.hash || url.hash.length < 2) return { valid: false, reason: "not_link_device_url" };
 
     const parts = decodeURIComponent(url.hash.slice(1)).split(",");
